@@ -8,7 +8,7 @@ DR16 遥控接收机解析模块：从 UART 接收 DBUS 数据并转换为 CMD �
 
 转换到 `CMD::Data` 的映射如下：
 
-- 底盘：`x` 为左摇杆 X，`y` 为左摇杆 Y，`z` 为右摇杆 X 取反，均归一化到 [-1, 1]；键盘 A / D 在 `x` 上减 / 加 1，S / W 在 `y` 上减 / 加 1；结果限幅到 [-1, 1]。
+- 底盘：`x` 为左摇杆 X 取反，`y` 为左摇杆 Y 取反，`z` 为右摇杆 X，均归一化到 [-1, 1]；键盘 A / D 在 `x` 上减 / 加 1，S / W 在 `y` 上减 / 加 1；结果限幅到 [-1, 1]。
 - 云台：`yaw` 为右摇杆 X 取反再减去鼠标 X × 20/32768，`pit` 为右摇杆 Y 取反再减去鼠标 Y × 20/32768（FLU 俯仰，抬头为负）。
 - 底盘模式：Shift 按下或拨轮（`res`）为最大值 1684 时为 `BOOST`；C 按下或拨轮为最小值 364 时为 `STRETCH`，`STRETCH` 优先。
 - 开火：拨轮为最小值 364 或鼠标左键按下。
@@ -41,6 +41,7 @@ DR16(LibXR::UART& uart,
      CMD& cmd,
      const Param& param = {.task_stack_depth_uart = 2048,
                            .thread_priority_uart = LibXR::Thread::Priority::HIGH});
+DR16(LibXR::UART& uart, CMD& cmd, const Param& param, const char* data_topic);
 ```
 
 依赖：
@@ -65,17 +66,19 @@ Configuration parameters (`Param`):
 
 ## 3. Topic
 
-无 / None
+`data_topic` 默认为 `nullptr`。配置为 `"dr16_data"` 时，每次校验通过并调用 `FeedRC` 后，发布该帧的 `DR16::Data`，Topic 时间戳取自 UART 读取完成时。无效帧和离线通知均不发布。
+
+The optional `data_topic` defaults to `nullptr`. When configured, DR16 publishes each validated `DR16::Data` after `FeedRC` with the UART receive timestamp. Invalid frames and offline notifications do not publish data.
 
 ## 4. 配置示例 / Configuration Example
 
-`xrobot instance add QDU-Robomaster/DR16` 写入的实例，`uart` 填写为 BSP 中注册的 UART 名称，`cmd` 填写为 `QDU-Robomaster/CMD` 实例的 id，该实例在 `modules:` 中排在 DR16 之前：
+`xrobot instance add FHU-RoboMaster/DR16` 写入的实例，`uart` 填写为 BSP 中注册的 UART 名称，`cmd` 填写为 `FHU-RoboMaster/CMD` 实例的 id，该实例在 `modules:` 中排在 DR16 之前：
 
-An instance written by `xrobot instance add QDU-Robomaster/DR16`, with `uart` set to a UART name registered by the BSP and `cmd` set to the id of the `QDU-Robomaster/CMD` instance, which is listed before DR16 in `modules:`:
+An instance written by `xrobot instance add FHU-RoboMaster/DR16`, with `uart` set to a UART name registered by the BSP and `cmd` set to the id of the `FHU-RoboMaster/CMD` instance, which is listed before DR16 in `modules:`:
 
 ```yaml
 modules:
-  - module: QDU-Robomaster/DR16
+  - module: FHU-RoboMaster/DR16
     id: dr16
     args:
       - uart: usart3
@@ -89,14 +92,14 @@ modules:
 
 依赖：
 
-- `QDU-Robomaster/CMD`：接收解析后的控制数据（`CMD::FeedRC`）。
+- `FHU-RoboMaster/CMD`：接收解析后的控制数据（`CMD::FeedRC`）。
 - LibXR。
 
 硬件：连接 DR16 接收机 DBUS 输出的 UART，并通过 `XR_REGISTER` 注册；波特率与校验由 DR16 在构造时设置。
 
 Dependencies:
 
-- `QDU-Robomaster/CMD`: receives the parsed control data (`CMD::FeedRC`).
+- `FHU-RoboMaster/CMD`: receives the parsed control data (`CMD::FeedRC`).
 - LibXR.
 
 Hardware: a UART connected to the DBUS output of the DR16 receiver and registered with `XR_REGISTER`; DR16 sets the baud rate and parity at construction.

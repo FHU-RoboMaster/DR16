@@ -6,7 +6,7 @@
 /* === MODULE MANIFEST V2 ===
 module_description: DR16 遥控接收机解析模块：从 UART 接收 DBUS 数据并转换为 CMD 控制数据 / Module that parses DR16 receiver DBUS data from a UART and passes it to CMD as control data
 depends:
-- id: QDU-Robomaster/CMD
+- id: FHU-RoboMaster/CMD
   ref: same-or-dev
 === END MANIFEST === */
 // clang-format on
@@ -16,6 +16,7 @@ depends:
 #include <cstring>
 
 #include "CMD.hpp"
+#include "message.hpp"
 #include "thread.hpp"
 #include "timebase.hpp"
 #include "uart.hpp"
@@ -172,6 +173,19 @@ class DR16
     uint16_t res;     ///< 拨轮值 Wheel value
   } Data;
 
+  // 与 FeedRC 共用同一套杆量和鼠标换算。 / Shared by FeedRC and raw frame consumers.
+  static CMD::GimbalCMD GimbalCommand(const Data& data)
+  {
+    constexpr float SCALE = 1.0f / (DR16_CH_VALUE_MAX - DR16_CH_VALUE_MIN);
+    constexpr float MOUSE_SCALER = 20.0f / 32768.0f;
+    CMD::GimbalCMD command{};
+    command.yaw = -2 * (static_cast<float>(data.ch_r_x) - DR16_CH_VALUE_MID) * SCALE -
+                  static_cast<float>(data.x) * MOUSE_SCALER;
+    command.pit = -2 * (static_cast<float>(data.ch_r_y) - DR16_CH_VALUE_MID) * SCALE -
+                  static_cast<float>(data.y) * MOUSE_SCALER;
+    return command;
+  }
+
   /**
    * @brief DR16 配置参数。
    *        DR16 configuration parameters.
@@ -200,8 +214,19 @@ class DR16
   DR16(LibXR::UART& uart, CMD& cmd,
        const Param& param = {.task_stack_depth_uart = 2048,
                              .thread_priority_uart = LibXR::Thread::Priority::HIGH})
-      : cmd_(&cmd), uart_(std::addressof(uart)), sem_(0), op_(sem_, 20)
+      : DR16(uart, cmd, param, nullptr)
   {
+  }
+
+  /// 可选发布校验后的 DBUS 帧。 / Optionally publish validated DBUS frames.
+  DR16(LibXR::UART& uart, CMD& cmd, const Param& param, const char* data_topic)
+      : publish_data_(data_topic != nullptr),
+        cmd_(&cmd),
+        uart_(std::addressof(uart)),
+        sem_(0),
+        op_(sem_, 20)
+  {
+    if (publish_data_) data_topic_ = LibXR::Topic::CreateTopic<Data>(data_topic);
     uart_->SetConfig({100000, LibXR::UART::Parity::EVEN, 8, 1});
     /* 创建UART线程 */
     thread_uart_.Create(this, ThreadDr16, "uart_dr16", param.task_stack_depth_uart,
@@ -239,10 +264,12 @@ class DR16
     {
       if (dr16->uart_->Read(next_read, dr16->op_) == LibXR::ErrorCode::OK)
       {
+        const auto received = LibXR::Timebase::GetMicroseconds();
         if (dr16->ParseRC(rx_buffer, rc_data) == LibXR::ErrorCode::OK)
         {
           dr16->last_time_ = LibXR::Timebase::GetMilliseconds();
           dr16->cmd_->FeedRC(CMD::RCInputSource::RC_INPUT_DR16, rc_data);
+          if (dr16->publish_data_) dr16->data_topic_.Publish(dr16->last_data_, received);
           next_read = LibXR::RawData{rx_buffer, RX_BUFFER_SIZE};
         }
         else
@@ -354,8 +381,6 @@ class DR16
     constexpr float FULL_RANGE =
         static_cast<float>(DR16_CH_VALUE_MAX - DR16_CH_VALUE_MIN);
     constexpr float INV_FULL_RANGE = 1.0f / FULL_RANGE;
-    constexpr float MOUSE_SCALER = 20.0f / 32768.0f;
-
     if (curr_rc.press_l && !this->last_data_.press_l)
     {
       this->dr16_event_.Active(static_cast<uint32_t>(Key::KEY_L_PRESS));
@@ -384,16 +409,13 @@ class DR16
     }
 
     output_data.chassis.x =
-        2 * (static_cast<float>(curr_rc.ch_l_x) - DR16_CH_VALUE_MID) * INV_FULL_RANGE;
+        -2 * (static_cast<float>(curr_rc.ch_l_x) - DR16_CH_VALUE_MID) * INV_FULL_RANGE;
     output_data.chassis.y =
-        2 * (static_cast<float>(curr_rc.ch_l_y) - DR16_CH_VALUE_MID) * INV_FULL_RANGE;
+        -2 * (static_cast<float>(curr_rc.ch_l_y) - DR16_CH_VALUE_MID) * INV_FULL_RANGE;
     output_data.chassis.z =
-        -2 * (static_cast<float>(curr_rc.ch_r_x) - DR16_CH_VALUE_MID) * INV_FULL_RANGE;
+        2 * (static_cast<float>(curr_rc.ch_r_x) - DR16_CH_VALUE_MID) * INV_FULL_RANGE;
 
-    output_data.gimbal.yaw =
-        -2 * (static_cast<float>(curr_rc.ch_r_x) - DR16_CH_VALUE_MID) * INV_FULL_RANGE;
-    output_data.gimbal.pit =
-        -2 * (static_cast<float>(curr_rc.ch_r_y) - DR16_CH_VALUE_MID) * INV_FULL_RANGE;
+    output_data.gimbal = GimbalCommand(curr_rc);
 
     if (curr_rc.key & RawValue(Key::KEY_A))
     {
@@ -413,9 +435,6 @@ class DR16
     }
 
     output_data.chassis.self_define = CMD::ChasStat::NONE;
-
-    output_data.gimbal.pit += -static_cast<float>(curr_rc.y) * MOUSE_SCALER;
-    output_data.gimbal.yaw += -static_cast<float>(curr_rc.x) * MOUSE_SCALER;
 
     if (curr_rc.key & RawValue(Key::KEY_SHIFT))
     {
@@ -565,6 +584,8 @@ class DR16
     }
   }
 
+  const bool publish_data_;
+  LibXR::Topic data_topic_;
   CMD* cmd_; /* CMD模块指针 */
   WheelPos wheel_pos_ = WheelPos::DR16_WHEEL_MID;
 
